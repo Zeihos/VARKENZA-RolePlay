@@ -24,8 +24,17 @@ class PreparationTests(unittest.TestCase):
         (source / 'server.cfg').write_text('rcon_password 0000\n')
         (source / 'libmariadb.dll').write_bytes(b'fixture-library')
         (source / 'log-core.dll').write_bytes(b'fixture-logging')
-        (source / 'gamemodes/main.pwn').write_text('#define SERVER_NAME "open.RP"\n#define WEB_URL "https://open.mp/"\n#include <rBits> // legacy\n')
+        (source / 'gamemodes/main.pwn').write_text('#define SERVER_NAME "open.RP"\n#define WEB_URL "https://open.mp/"\n#include <rBits> // legacy\n#include <Server>\n')
         (source / 'gamemodes/modules/Server/GameModeInit.pwn').write_text('SendRconCommand("password hardcoded-legacy-secret"); // lock\n')
+        crash = source / 'gamemodes/modules/Player/SaveLoad/player_crashes.pwn'
+        crash.parent.mkdir(parents=True, exist_ok=True)
+        crash.write_bytes(
+            b'static\n\tbool:SafeSpawned[MAX_PLAYERS];\n\n'
+            b'bool:Player_SafeSpawned(playerid)\n'
+            b'{\n\treturn SafeSpawned[playerid];\n}\n'
+            b'Player_SetSafeSpawned(playerid, bool:v) { SafeSpawned[playerid] = v; }\n'
+        )
+
         (source / 'pawn.json').write_text(json.dumps({
             'entry': 'gamemodes/main.pwn',
             'dependencies': ['pawn-lang/samp-stdlib', 'Southclaws/samp-plugin-mapandreas'],
@@ -46,6 +55,8 @@ class PreparationTests(unittest.TestCase):
             self.assertEqual(len(staged_init), 1)
             self.assertNotIn('hardcoded-legacy-secret', staged_init[0].read_text())
             self.assertFalse((output / 'gamemodes/modules/Server/GameModeInit.pwn').exists())
+            self.assertIn(b'#include "modules/Varkenza/early_safespawn.inc"', (output / 'gamemodes/main.pwn').read_bytes())
+            self.assertIn(b'bool:Player_SafeSpawned(playerid)', (output / 'gamemodes/modules/Varkenza/early_safespawn.inc').read_bytes())
             config = json.loads((output / 'pawn.json').read_text())
             self.assertEqual(config['runtime']['version'], '0.3.DL')
             self.assertIn('philip1337/samp-plugin-mapandreas:v1.2.1', config['dependencies'])
@@ -71,6 +82,7 @@ class PreparationTests(unittest.TestCase):
                 + comment + b'\r\n'
                 + b'#define WEB_URL "https://open.mp/"\r\n'
                 + b'#include <rBits> // legacy\r\n'
+                + b'#include <Server>\r\n'
             )
             init.write_bytes(
                 comment + b'\r\n'

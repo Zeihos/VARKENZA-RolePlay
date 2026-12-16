@@ -12,6 +12,7 @@ import tempfile
 
 from normalize_pawn_includes import normalize_pawn_includes
 from namespace_pawn_modules import namespace_pawn_modules
+from relocate_pawn_safespawn import promote_player_crashes
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_DIRS = ('gamemodes', 'filterscripts', 'legacy', 'Maps', 'models', 'plugins', 'scriptfiles')
@@ -148,6 +149,8 @@ def prepare(source, destination, env, replace=False):
         patch_sources(staged, settings)
         normalize_pawn_includes(staged)
         namespace_pawn_modules(staged)
+        # Expose the original SafeSpawned getter before early Server callers.
+        promote_player_crashes(staged)
 
         backup = Path(workspace) / 'previous'
         had_previous = destination.exists()

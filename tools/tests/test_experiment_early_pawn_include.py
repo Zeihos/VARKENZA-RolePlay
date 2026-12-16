@@ -15,7 +15,8 @@ class EarlyIncludeTests(unittest.TestCase):
             base = root / "gamemodes/modules"
             crash = base / "Player/SaveLoad/vkmod_123abc_player_crashes.pwn"
             gmx = base / "Server/vkmod_456def_GMX.pwn"
-            for path in (crash, gmx):
+            popup = base / "Server/vkmod_789abc_PopupMessage.pwn"
+            for path in (crash, gmx, popup):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("public foo() {}")
             server = base / "Server/Server.inc"
@@ -23,10 +24,12 @@ class EarlyIncludeTests(unittest.TestCase):
                 b'#include "modules/Server/vkmod_000000_Colors.pwn"\r\n'
                 b'#include "modules/Server/vkmod_111111_GameModeInit.pwn"\r\n'
                 b'#include "modules/Server/vkmod_456def_GMX.pwn"\r\n'
+                b'#include "modules/Server/vkmod_789abc_PopupMessage.pwn"\r\n'
             )
             self.assertEqual(promote_player_crashes(root), 1)
             result = server.read_bytes()
             self.assertIn(
+                b'#include "modules/Server/vkmod_789abc_PopupMessage.pwn"\r\n'
                 b'#include "modules/Player/SaveLoad/vkmod_123abc_player_crashes.pwn"\r\n'
                 b'#include "modules/Server/vkmod_456def_GMX.pwn"', result)
             self.assertEqual(promote_player_crashes(root), 0)

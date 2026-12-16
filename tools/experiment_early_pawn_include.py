@@ -1,45 +1,61 @@
 #!/usr/bin/env python3
-"""Experiment: resolve early Pawn calls using real upstream module implementations.
+"""Stage the ORIGINAL Player_SafeSpawned getter before early Server callers.
 
-Only modifies generated, namespaced runtime. Does not touch upstream/open.RP.
+Extracts and relocates the upstream getter and its zero-initialized state,
+without replacing it with a stub. Edits only a generated VARKENZA runtime.
 """
 import argparse
 from pathlib import Path
+import re
+
+DEFINITION = re.compile(
+    rb'(?m)^static\r?\n[ \t]*bool:SafeSpawned\[MAX_PLAYERS\];\r?\n\r?\n'
+    rb'bool:Player_SafeSpawned\(playerid\)\r?\n'
+    rb'\{\r?\n[ \t]*return SafeSpawned\[playerid\];\r?\n\}\r?\n'
+)
 
 
 def promote_player_crashes(runtime):
     root = Path(runtime)
-    server = root / "gamemodes/modules/Server/Server.inc"
-    crash_modules = list((root / "gamemodes/modules/Player/SaveLoad").glob("vkmod_*_player_crashes.pwn"))
-    gmx_modules = list((root / "gamemodes/modules/Server").glob("vkmod_*_GMX.pwn"))
-    popup_modules = list((root / "gamemodes/modules/Server").glob("vkmod_*_PopupMessage.pwn"))
-    if (any(len(items) != 1 for items in (crash_modules, gmx_modules, popup_modules))
-            or not server.is_file() or not (root / ".varkenza-generated").is_file()):
-        raise ValueError("Expected generated runtime with unique crash, popup, and GMX modules")
+    main = root / "gamemodes/main.pwn"
+    sources = list((root / "gamemodes/modules/Player/SaveLoad").glob("vkmod_*_player_crashes.pwn"))
+    marker = root / ".varkenza-generated"
+    if len(sources) != 1 or not main.is_file() or not marker.is_file():
+        raise ValueError("Expected one namespaced crash source inside a generated runtime")
 
-    def line(path):
-        return b'#include "' + path.relative_to(root / "gamemodes").as_posix().encode("ascii") + b'"'
+    original = sources[0].read_bytes()
+    matches = list(DEFINITION.finditer(original))
+    if len(matches) != 1:
+        raise ValueError("Original Player_SafeSpawned implementation changed; refuse unsafe move")
+    extracted = matches[0].group(0)
+    # Pawn file-local static is not visible from a different include;
+    # an equivalent zero-initialized global array shares state with the
+    # remaining original functions (Player_SetSafeSpawned etc.).
+    relocated = re.sub(rb'^static\r?\n[ \t]*bool:', b'new bool:', extracted, count=1)
+    if relocated == extracted:
+        raise ValueError("Could not retain original SafeSpawned state")
 
-    crash, gmx, popup = map(lambda paths: line(paths[0]), (crash_modules, gmx_modules, popup_modules))
-    original = server.read_bytes()
-    lines = original.splitlines(keepends=True)
-    if sum(item.strip() == crash for item in lines) == 1:
-        return 0
-    if any(item.strip() == crash for item in lines):
-        raise ValueError("Ambiguous crash include")
+    anchor = b"#include <Server>"
+    main_source = main.read_bytes()
+    lines = main_source.splitlines(keepends=True)
+    positions = [i for i, line in enumerate(lines) if line.strip() == anchor]
+    if len(positions) != 1:
+        raise ValueError("Expected single Server include in prepared main.pwn")
 
-    positions = {target: [i for i, item in enumerate(lines) if item.strip() == target]
-                 for target in (gmx, popup)}
-    if any(len(indices) != 1 for indices in positions.values()):
-        raise ValueError("Expected exactly one GMX and PopupMessage include")
-    # PopupMessage declares MESSAGE_TYPE_SUCCESS used by player_crashes.
-    # Move it before the first GMX caller, and then include the real crash code.
-    popup_idx = positions[popup][0]
-    popup_line = lines.pop(popup_idx)
-    gmx_idx = next(i for i, item in enumerate(lines) if item.strip() == gmx)
-    newline = b"\r\n" if lines[gmx_idx].endswith(b"\r\n") else b"\n"
-    lines[gmx_idx:gmx_idx] = [popup_line, crash + newline]
-    server.write_bytes(b"".join(lines))
+    target = root / "gamemodes/modules/Varkenza/early_safespawn.inc"
+    if target.exists():
+        raise ValueError("Unexpected existing early module; prepare a clean runtime")
+    newline = b"\r\n" if lines[positions[0]].endswith(b"\r\n") else b"\n"
+    include = b'#include "modules/Varkenza/early_safespawn.inc"' + newline
+    # Validate everything before mutating files.
+    if any(line.strip() == include.strip() for line in lines):
+        raise ValueError("Duplicate early SafeSpawn include")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"// Relocated original getter; upstream unchanged.\n" + relocated)
+    sources[0].write_bytes(original[:matches[0].start()] + original[matches[0].end():])
+    lines.insert(positions[0], include)
+    main.write_bytes(b"".join(lines))
     return 1
 
 
@@ -47,7 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, default=Path("build/openrp"))
     args = parser.parse_args()
-    print(f"Reordered original PopupMessage + player_crashes: {promote_player_crashes(args.runtime)}")
+    print(f"Relocated original Player_SafeSpawned getter: {promote_player_crashes(args.runtime)}")
 
 
 if __name__ == "__main__":

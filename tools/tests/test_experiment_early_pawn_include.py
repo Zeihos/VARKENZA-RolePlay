@@ -8,46 +8,49 @@ from experiment_early_pawn_include import promote_player_crashes
 
 
 class EarlyIncludeTests(unittest.TestCase):
-    def test_real_crash_module_is_included_after_colors_before_first_caller(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / ".varkenza-generated").write_text("generated")
-            base = root / "gamemodes/modules"
-            crash = base / "Player/SaveLoad/vkmod_123abc_player_crashes.pwn"
-            gmx = base / "Server/vkmod_456def_GMX.pwn"
-            popup = base / "Server/vkmod_789abc_PopupMessage.pwn"
-            for path in (crash, gmx, popup):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("public foo() {}")
-            server = base / "Server/Server.inc"
-            server.write_bytes(
-                b'#include "modules/Server/vkmod_000000_Colors.pwn"\r\n'
-                b'#include "modules/Server/vkmod_111111_GameModeInit.pwn"\r\n'
-                b'#include "modules/Server/vkmod_456def_GMX.pwn"\r\n'
-                b'#include "modules/Server/vkmod_789abc_PopupMessage.pwn"\r\n'
-            )
-            self.assertEqual(promote_player_crashes(root), 1)
-            result = server.read_bytes()
-            self.assertIn(
-                b'#include "modules/Server/vkmod_789abc_PopupMessage.pwn"\r\n'
-                b'#include "modules/Player/SaveLoad/vkmod_123abc_player_crashes.pwn"\r\n'
-                b'#include "modules/Server/vkmod_456def_GMX.pwn"', result)
-            self.assertEqual(promote_player_crashes(root), 0)
-            self.assertEqual(server.read_bytes(), result)
+    def fixture(self, root):
+        root = Path(root)
+        (root / ".varkenza-generated").write_text("generated")
+        crash = root / "gamemodes/modules/Player/SaveLoad/vkmod_test_player_crashes.pwn"
+        crash.parent.mkdir(parents=True)
+        crash.write_bytes(
+            b'#include <YSI_Coding\\y_hooks>\r\n\r\n'
+            b'static\r\n\tbool:SafeSpawned[MAX_PLAYERS];\r\n\r\n'
+            b'bool:Player_SafeSpawned(playerid)\r\n'
+            b'{\r\n\treturn SafeSpawned[playerid];\r\n}\r\n\r\n'
+            b'Player_SetSafeSpawned(playerid, bool:v) { SafeSpawned[playerid] = v; }\r\n'
+        )
+        main = root / "gamemodes/main.pwn"
+        main.write_bytes(b'#include <Arrays>\r\n#include <Server>\r\n#include <Player>\r\n')
+        return main, crash
 
-    def test_missing_gmx_rejected_without_writing(self):
+    def test_extract_only_original_getter_and_share_state(self):
         with tempfile.TemporaryDirectory() as temporary:
+            main, crash = self.fixture(temporary)
             root = Path(temporary)
-            (root / ".varkenza-generated").write_text("generated")
-            crash = root / "gamemodes/modules/Player/SaveLoad/vkmod_123abc_player_crashes.pwn"
-            crash.parent.mkdir(parents=True)
-            crash.write_text("real implementation")
-            server = root / "gamemodes/modules/Server/Server.inc"
-            server.parent.mkdir(parents=True)
-            server.write_bytes(b"#include <Something>\n")
+            self.assertEqual(promote_player_crashes(root), 1)
+            early = root / "gamemodes/modules/Varkenza/early_safespawn.inc"
+            self.assertIn(b'new bool:SafeSpawned[MAX_PLAYERS];', early.read_bytes())
+            self.assertIn(b'bool:Player_SafeSpawned(playerid)', early.read_bytes())
+            self.assertIn(b'return SafeSpawned[playerid];', early.read_bytes())
+            self.assertNotIn(b'bool:Player_SafeSpawned(playerid)', crash.read_bytes())
+            self.assertIn(b'Player_SetSafeSpawned(playerid, bool:v)', crash.read_bytes())
+            self.assertIn(
+                b'#include "modules/Varkenza/early_safespawn.inc"\r\n#include <Server>',
+                main.read_bytes(),
+            )
             with self.assertRaises(ValueError):
                 promote_player_crashes(root)
-            self.assertEqual(server.read_bytes(), b"#include <Something>\n")
+
+    def test_changed_upstream_signature_refuses_mutation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            main, crash = self.fixture(temporary)
+            initial_main, initial_crash = main.read_bytes(), crash.read_bytes()
+            crash.write_bytes(initial_crash.replace(b'bool:SafeSpawned', b'bool:Changed'))
+            with self.assertRaisesRegex(ValueError, "implementation changed"):
+                promote_player_crashes(temporary)
+            self.assertEqual(main.read_bytes(), initial_main)
+            self.assertFalse((Path(temporary) / "gamemodes/modules/Varkenza/early_safespawn.inc").exists())
 
 
 if __name__ == "__main__":

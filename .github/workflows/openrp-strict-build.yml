@@ -49,7 +49,7 @@ jobs:
           VARKENZA_MYSQL_PASSWORD: ci-local-mysql-placeholder-only
           VARKENZA_RCON_PASSWORD: ci-local-rcon-placeholder-only
         run: python tools/prepare_openrp.py
-      - name: Experiment: promote real player crash module before Server
+      - name: "Experiment: promote real player crash module before Server"
         shell: bash
         run: python tools/experiment_early_pawn_include.py --runtime build/openrp
       - name: Build real Pawn bytecode
